@@ -1,4 +1,4 @@
-import json
+﻿import json
 from pathlib import Path
 
 from sentinel.cli import main
@@ -104,3 +104,30 @@ def test_cli_rejects_unsigned_database_by_default(tmp_path, capsys, monkeypatch)
     monkeypatch.setenv("SENTINEL_ALLOW_UNSIGNED_SIGNATURES", "1")
     assert main([*args, "--allow-unsigned-signatures"]) == 0
     capsys.readouterr()
+
+def test_cli_maintenance_prunes_old_state(tmp_path, capsys):
+    import json
+    import os
+
+    home = tmp_path / "home"
+    home.mkdir()
+    # Default logger uses <home>/audit.jsonl; create a stale audit log that
+    # maintenance should remove by retention policy.
+    old_audit = home / "audit-2020-01-01.jsonl"
+    old_audit.write_text('{"event":"old"}' + "\n", encoding="utf-8")
+    os.utime(old_audit, (0, 0))
+
+    report = tmp_path / "old-report.json"
+    report.write_text("{}", encoding="utf-8")
+    os.utime(report, (0, 0))
+    (home / "reports.json").write_text(json.dumps([str(report.resolve())]), encoding="utf-8")
+
+    code = main([*_common(home), "maintenance", "--days", "30"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "Reports removed: 1" in out
+    assert "Scans removed: 0" in out
+    assert not report.exists()
+    # Audit cleanup may be performed by logger init and/or maintenance; the file must be gone.
+    assert not old_audit.exists()
+

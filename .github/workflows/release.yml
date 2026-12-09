@@ -25,11 +25,13 @@ jobs:
       - name: Build executable
         shell: pwsh
         run: .\packaging\build.ps1 -OneFile
+      - name: Generate SBOM
+        run: python -m cyclonedx_py requirements requirements.lock -o dist/sbom.json --of JSON
       - name: Build release manifest
         shell: pwsh
         run: |
           $ver = "${{ github.ref_name }}"
-          $files = Get-ChildItem dist/* -File | Where-Object { $_.Name -notin @('release-manifest.json','release-manifest.json.sig','release-manifest.pub','sbom.json') } | ForEach-Object { $_.FullName }
+          $files = Get-ChildItem dist/* -File | Where-Object { $_.Name -notin @('release-manifest.json','release-manifest.json.sig','release-manifest.pub','SHA256SUMS.txt') } | ForEach-Object { $_.FullName }
           python scripts/build_release_manifest.py $files --output dist/release-manifest.json --name sentinel --version $ver
       - name: Sign release manifest (Ed25519, CI-generated public key; private key not published)
         shell: pwsh
@@ -38,13 +40,25 @@ jobs:
           python -c "from sentinel import crypto,os; k=os.environ['KEY']; crypto.generate_keypair(k,'dist/release-manifest.pub'); d=open('dist/release-manifest.json','rb').read(); open('dist/release-manifest.json.sig','wb').write(crypto.sign_payload(d,k)); print('signed')"
         env:
           KEY: ${{ runner.temp }}\release-manifest.key
-      - name: Verify manifest
+      - name: Build checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist/* -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name
+          $lines = foreach ($f in $files) { "$((Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()) *$($f.Name)" }
+          $lines | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+      - name: Verify manifest and checksums
         shell: pwsh
         run: |
           python scripts/verify_release_manifest.py dist/release-manifest.json --root .
           python -c "from sentinel import crypto; d=open('dist/release-manifest.json','rb').read(); s=open('dist/release-manifest.json.sig','rb').read(); assert crypto.verify_payload(d,s,'dist/release-manifest.pub'); print('signature ok')"
-      - name: Generate SBOM
-        run: python -m cyclonedx_py requirements requirements.lock -o dist/sbom.json --of JSON
+          $manifest = Get-Content dist/release-manifest.json -Raw | ConvertFrom-Json
+          foreach ($a in $manifest.artifacts) {
+            $p = Join-Path dist $a.name
+            $h = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower()
+            if ($h -ne $a.sha256) { throw "checksum mismatch: $($a.name)" }
+          }
+          Write-Host "artifact checksums verified"
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -59,3 +73,4 @@ jobs:
           generate_release_notes: true
           files: |
             dist/**
+

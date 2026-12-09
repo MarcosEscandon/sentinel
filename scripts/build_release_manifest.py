@@ -1,7 +1,7 @@
 ﻿"""Build a release manifest (SHA-256/size) for release artifacts.
 
 Usage:
-  python scripts/build_release_manifest.py dist/* --output release-manifest.json
+  python scripts/build_release_manifest.py dist/* --output dist/release-manifest.json --root dist
 """
 from __future__ import annotations
 
@@ -27,17 +27,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True)
     parser.add_argument("--name", default="sentinel")
     parser.add_argument("--version", default="")
+    parser.add_argument("--root", default="", help="If set, store artifact paths relative to this root.")
     args = parser.parse_args(argv)
 
+    root = Path(args.root).resolve() if args.root else None
     artifacts = []
     for raw in args.files:
         path = Path(raw)
         if not path.is_file():
             continue
+        rel = path.name
+        if root is not None:
+            try:
+                rel = path.resolve().relative_to(root).as_posix()
+            except (OSError, ValueError):
+                rel = path.name
         artifacts.append(
             {
                 "name": path.name,
-                "path": path.as_posix(),
+                "path": rel,
                 "sha256": sha256(path),
                 "size": path.stat().st_size,
             }

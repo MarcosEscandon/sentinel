@@ -26,7 +26,12 @@ from .engine.signatures import SignatureDatabase
 from .engine.yara import YaraEngine, YaraUnavailable
 from .feeds import import_feed
 from .integrity import build_manifest, verify_manifest, verify_signatures_bundle
-from .security_fs import DEFAULT_RETENTION_DAYS, restrict_permissions, secure_write_text
+from .security_fs import (
+    DEFAULT_RETENTION_DAYS,
+    cleanup_old_files,
+    restrict_permissions,
+    secure_write_text,
+)
 from .updates import update_signatures
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -266,6 +271,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Delete history older than DAYS before listing.",
     )
 
+    maintenance = sub.add_parser(
+        "maintenance",
+        help="Prune old local state (history/quarantine/audit/reports).",
+        parents=[common],
+    )
+    maintenance.add_argument(
+        "--days",
+        type=int,
+        default=DEFAULT_RETENTION_DAYS,
+        help="Retention window in days (default: 30).",
+    )
+
     selftest = sub.add_parser(
         "selftest", help="Test the detectors with synthetic files.", parents=[common]
     )
@@ -338,31 +355,40 @@ def _known_reports(home: Path) -> list[str]:
     return [item for item in payload if isinstance(item, str)]
 
 
-def _remember_report(home: Path, path: str) -> None:
-    home.mkdir(parents=True, exist_ok=True)
-    restrict_permissions(home)
-    resolved = str(Path(path).resolve())
-
-    # Only files Sentinel registered in reports.json are eligible for cleanup;
-    # arbitrary paths chosen by the user are never deleted by a glob.
-    cutoff = time.time() - DEFAULT_RETENTION_DAYS * 86400
+def _prune_registered_reports(home: Path, days: int = DEFAULT_RETENTION_DAYS) -> int:
+    """Delete only Sentinel-registered report files older than ``days``."""
+    if days < 0:
+        raise ValueError("days must be >= 0")
+    cutoff = time.time() - days * 86400
     known: list[str] = []
+    removed = 0
     for item in _known_reports(home):
         candidate = Path(item)
         try:
-            if candidate.is_file() and candidate.stat().st_mtime < cutoff:
-                candidate.unlink()
+            if candidate.is_file():
+                if candidate.stat().st_mtime < cutoff:
+                    candidate.unlink()
+                    removed += 1
+                    continue
+            elif not candidate.exists():
+                # Drop stale registry entries for files that no longer exist.
                 continue
         except OSError:
             pass
         known.append(item)
+    secure_write_text(_report_registry(home), json.dumps(known[-200:], indent=2, ensure_ascii=False))
+    return removed
 
+
+def _remember_report(home: Path, path: str) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    restrict_permissions(home)
+    _prune_registered_reports(home)
+    resolved = str(Path(path).resolve())
+    known = _known_reports(home)
     if resolved not in known:
         known.append(resolved)
-    secure_write_text(
-        _report_registry(home),
-        json.dumps(known[-200:], indent=2, ensure_ascii=False),
-    )
+        secure_write_text(_report_registry(home), json.dumps(known[-200:], indent=2, ensure_ascii=False))
 
 
 def _load_yara(config: ScanConfig) -> object | None:
@@ -705,6 +731,33 @@ def cmd_keys(args: argparse.Namespace) -> int:
     return EXIT_CLEAN
 
 
+def cmd_maintenance(args: argparse.Namespace, logger: AuditLogger) -> int:
+    home = Path(args.home)
+    days = args.days
+    if days < 0:
+        print("Error: --days must be >= 0", file=sys.stderr)
+        return EXIT_ERROR
+
+    db = ScanDatabase(home / "history.db")
+    scans_removed = db.prune(days)
+    quarantine_removed = Quarantine(home / "quarantine").prune(days)
+    audit_removed = cleanup_old_files(home, days=days, pattern="audit*.jsonl")
+    reports_removed = _prune_registered_reports(home, days=days)
+    logger.emit(
+        "maintenance.prune",
+        days=days,
+        scans_removed=scans_removed,
+        quarantine_removed=quarantine_removed,
+        audit_removed=audit_removed,
+        reports_removed=reports_removed,
+    )
+    print(f"Scans removed: {scans_removed}")
+    print(f"Quarantine entries removed: {quarantine_removed}")
+    print(f"Audit files removed: {audit_removed}")
+    print(f"Reports removed: {reports_removed}")
+    return EXIT_CLEAN
+
+
 def cmd_monitor(args: argparse.Namespace, colors: Colors, logger: AuditLogger) -> int:
     from .notify import Notifier
     from .realtime import RealtimeMonitor, available_backends
@@ -925,6 +978,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "gui": lambda: cmd_gui(args),
         "keys": lambda: cmd_keys(args),
         "history": lambda: cmd_history(args),
+        "maintenance": lambda: cmd_maintenance(args, logger),
         "selftest": lambda: cmd_selftest(args, colors),
     }
     try:
