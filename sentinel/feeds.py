@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .core.models import Severity, utc_now
+from .security_fs import restrict_permissions
 
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_ID = re.compile(r"[^A-Z0-9_-]+")
@@ -292,9 +293,12 @@ def import_feed(
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as stream:
                 json.dump(database, stream, indent=2, ensure_ascii=False)
+            restrict_permissions(temp)
             if target.exists():
                 shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
+                restrict_permissions(target.with_suffix(target.suffix + ".bak"))
             temp.replace(target)
+            restrict_permissions(target)
         finally:
             if temp.exists():
                 temp.unlink()

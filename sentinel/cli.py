@@ -112,7 +112,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-unsigned-signatures",
         action="store_true",
-        help="Load an unsigned or untrusted signature database (unsafe; development only).",
+        help=(
+            "Load an unsigned or untrusted signature database (unsafe; local development only "
+            "and requires SENTINEL_ALLOW_UNSIGNED_SIGNATURES=1)."
+        ),
     )
 
     # Global options are also accepted after the subcommand. SUPPRESS prevents
@@ -123,7 +126,9 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--config-file", default=argparse.SUPPRESS)
     common.add_argument("--log-file", default=argparse.SUPPRESS)
     common.add_argument("--no-log", action="store_true", default=argparse.SUPPRESS)
-    common.add_argument("--allow-unsigned-signatures", action="store_true", default=argparse.SUPPRESS)
+    common.add_argument(
+        "--allow-unsigned-signatures", action="store_true", default=argparse.SUPPRESS
+    )
 
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -165,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     delete = qsub.add_parser("delete", help="Permanently delete an entry.")
     delete.add_argument("id")
     prune = qsub.add_parser("prune", help="Remove old entries.")
-    prune.add_argument("--days", type=int, default=30)
+    prune.add_argument("--days", type=int, default=DEFAULT_RETENTION_DAYS)
 
     signatures = sub.add_parser("signatures", help="Manage the signature database.", parents=[common])
     ssub = signatures.add_subparsers(dest="action", required=True)
@@ -253,6 +258,13 @@ def build_parser() -> argparse.ArgumentParser:
     history = sub.add_parser("history", help="View scan history.", parents=[common])
     history.add_argument("--limit", type=int, default=20)
     history.add_argument("--findings", action="store_true", help="Show recent findings.")
+    history.add_argument(
+        "--prune-days",
+        type=int,
+        default=None,
+        metavar="DAYS",
+        help="Delete history older than DAYS before listing.",
+    )
 
     selftest = sub.add_parser(
         "selftest", help="Test the detectors with synthetic files.", parents=[common]
@@ -606,6 +618,9 @@ def cmd_signatures(args: argparse.Namespace, logger: AuditLogger) -> int:
 
 def cmd_history(args: argparse.Namespace) -> int:
     database = ScanDatabase(Path(args.home) / "history.db")
+    if args.prune_days is not None:
+        removed = database.prune(args.prune_days)
+        print(f"Removed {removed} old scan(s).")
     if args.findings:
         rows = database.recent_findings(args.limit)
         for row in rows:

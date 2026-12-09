@@ -51,12 +51,18 @@ def test_tampered_database_is_rejected(tmp_path: Path) -> None:
         trust.load_database(database)
 
 
-def test_unsigned_database_is_rejected_unless_opted_out(tmp_path: Path) -> None:
+def test_unsigned_database_is_rejected_unless_opted_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     database = _unsigned_database(tmp_path)
 
     with pytest.raises(ValueError, match="No trusted Ed25519 public key"):
         trust.load_database(database)
 
+    with pytest.raises(ValueError, match="Unsigned signature databases are disabled"):
+        trust.load_database(database, require_signature=False)
+
+    monkeypatch.setenv(trust.ALLOW_UNSIGNED_ENV, "1")
     assert trust.load_database(database, require_signature=False).revision == 1
 
 
@@ -93,3 +99,33 @@ def test_signed_database_loads_with_explicit_key(tmp_path: Path) -> None:
     Path(f"{database}.sig").write_bytes(crypto.sign_payload(database.read_bytes(), private))
 
     assert trust.load_database(database, public_key=public).revision == 7
+
+
+def test_trusted_keys_directory_supports_rotation(tmp_path: Path) -> None:
+    old_private = tmp_path / "old.pem"
+    old_public = tmp_path / "old.pub"
+    new_private = tmp_path / "new.pem"
+    new_public = tmp_path / "new.pub"
+    crypto.generate_keypair(old_private, old_public)
+    crypto.generate_keypair(new_private, new_public)
+
+    home = tmp_path / "home"
+    trusted = home / "trusted_keys"
+    trusted.mkdir(parents=True)
+    # Old key remains trusted; new key signs the new database.
+    (trusted / "old.pub").write_bytes(old_public.read_bytes())
+    (trusted / "new.pub").write_bytes(new_public.read_bytes())
+
+    database = _unsigned_database(tmp_path, 8)
+    Path(f"{database}.sig").write_bytes(crypto.sign_payload(database.read_bytes(), new_private))
+
+    assert trust.load_database(database, home=home).revision == 8
+
+
+def test_release_mode_blocks_unsigned_bypass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    database = _unsigned_database(tmp_path)
+    monkeypatch.setenv(trust.ALLOW_UNSIGNED_ENV, "1")
+    monkeypatch.setenv("SENTINEL_RELEASE", "1")
+
+    with pytest.raises(ValueError, match="Unsigned signature databases are disabled"):
+        trust.load_database(database, require_signature=False)

@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import crypto
 from .engine.signatures import SignatureDatabase
+from .security_fs import restrict_permissions
 
 MAX_DOWNLOAD = 10 * 1024 * 1024
 MAX_SIGNATURE = 4096
@@ -112,8 +113,11 @@ def update_signatures(
         if destination.exists():
             shutil.copy2(destination, destination.with_suffix(destination.suffix + ".bak"))
         os.replace(staged_sig, Path(f"{destination}.sig"))
+        restrict_permissions(Path(f"{destination}.sig"))
         os.replace(staged_pub, Path(f"{destination}.pub"))
+        restrict_permissions(Path(f"{destination}.pub"))
         os.replace(staged_json, destination)
+        restrict_permissions(destination)
 
     return {
         "sha256": digest,

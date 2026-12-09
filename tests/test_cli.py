@@ -74,7 +74,7 @@ def test_cli_signatures_validate_and_feeds_dry_run(tmp_path, capsys):
     capsys.readouterr()
 
 
-def test_cli_rejects_unsigned_database_by_default(tmp_path, capsys):
+def test_cli_rejects_unsigned_database_by_default(tmp_path, capsys, monkeypatch):
     home = tmp_path / "home"
     database = tmp_path / "signatures.json"
     database.write_text(
@@ -97,5 +97,10 @@ def test_cli_rejects_unsigned_database_by_default(tmp_path, capsys):
     assert main(args) == 2
     assert "No trusted Ed25519 public key" in capsys.readouterr().err
 
+    # Flag alone is not enough: the explicit development env var is also required.
+    assert main([*args, "--allow-unsigned-signatures"]) == 2
+    assert "Unsigned signature databases are disabled" in capsys.readouterr().err
+
+    monkeypatch.setenv("SENTINEL_ALLOW_UNSIGNED_SIGNATURES", "1")
     assert main([*args, "--allow-unsigned-signatures"]) == 0
     capsys.readouterr()

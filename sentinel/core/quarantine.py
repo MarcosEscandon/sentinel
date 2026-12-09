@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,66 @@ from ..security_fs import restrict_permissions
 from .models import utc_now
 
 _UUID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _dpapi_available() -> bool:
+    return os.name == "nt" and sys.platform == "win32"
+
+
+def _dpapi_protect(data: bytes) -> bytes | None:
+    """Protect bytes with Windows DPAPI for the current user (best effort)."""
+    if not _dpapi_available():
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Blob(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        in_buffer = ctypes.create_string_buffer(data, len(data))
+        in_blob = _Blob(len(data), ctypes.cast(in_buffer, ctypes.POINTER(ctypes.c_byte)))
+        out_blob = _Blob()
+        if not crypt32.CryptProtectData(
+            ctypes.byref(in_blob), "sentinel-quarantine-key", None, None, None, 0, ctypes.byref(out_blob)
+        ):
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except (OSError, AttributeError, ValueError, RuntimeError):
+        return None
+
+
+def _dpapi_unprotect(data: bytes) -> bytes | None:
+    """Unprotect DPAPI bytes for the current user (best effort)."""
+    if not _dpapi_available():
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Blob(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        in_buffer = ctypes.create_string_buffer(data, len(data))
+        in_blob = _Blob(len(data), ctypes.cast(in_buffer, ctypes.POINTER(ctypes.c_byte)))
+        out_blob = _Blob()
+        if not crypt32.CryptUnprotectData(
+            ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)
+        ):
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except (OSError, AttributeError, ValueError, RuntimeError):
+        return None
 
 
 class QuarantineIntegrityError(Exception):
@@ -93,21 +154,63 @@ class Quarantine:
 
     def _load_key(self) -> bytes:
         try:
-            data = self.key_path.read_bytes()
+            raw = self.key_path.read_bytes()
+            data = self._unprotect_key(raw)
             if len(data) < 32:
                 raise QuarantineIntegrityError(f"Invalid quarantine key: {self.key_path}")
+            # Migrate legacy plaintext keys to the protected format when possible.
+            if raw == data and len(raw) == 32:
+                protected = _dpapi_protect(data)
+                if protected is not None:
+                    self._write_key_bytes(b"DPAPI1:" + protected, create=False)
             return data
         except FileNotFoundError:
             pass
         data = secrets.token_bytes(32)
+        self._write_key_bytes(self._protect_key(data), create=True)
+        return data
+
+    def _write_key_bytes(self, encoded: bytes, *, create: bool = False) -> bytes | None:
         self.key_path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if create else os.O_TRUNC)
         try:
-            descriptor = os.open(str(self.key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            descriptor = os.open(str(self.key_path), flags, 0o600)
         except FileExistsError:
-            return self._load_key()
+            if create:
+                return self._read_existing_key()
+            raise
         with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data)
+            stream.write(encoded)
         restrict_permissions(self.key_path)
+        return None
+
+    def _read_existing_key(self) -> bytes:
+        raw = self.key_path.read_bytes()
+        data = self._unprotect_key(raw)
+        if len(data) < 32:
+            raise QuarantineIntegrityError(f"Invalid quarantine key: {self.key_path}")
+        return data
+
+    def _save_key(self, data: bytes, *, create: bool = False) -> bytes:
+        existing = self._write_key_bytes(self._protect_key(data), create=create)
+        return existing if existing is not None else data
+
+    @staticmethod
+    def _protect_key(data: bytes) -> bytes:
+        protected = _dpapi_protect(data)
+        if protected is not None:
+            return b"DPAPI1:" + protected
+        return data
+
+    @staticmethod
+    def _unprotect_key(data: bytes) -> bytes:
+        if data.startswith(b"DPAPI1:"):
+            unprotected = _dpapi_unprotect(data[len(b"DPAPI1:") :])
+            if unprotected is None:
+                raise QuarantineIntegrityError(
+                    "Cannot decrypt the quarantine key on this Windows account"
+                )
+            return unprotected
         return data
 
     @staticmethod

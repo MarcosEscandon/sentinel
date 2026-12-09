@@ -45,7 +45,7 @@ _REMEDIAR_FIRMA = (
 )
 _REMEDIAR_CLAVE = (
     f"Set {PUBLIC_KEY_ENV}=<path.pem> or copy the public key to "
-    "<home>/signing.pub or next to the database as <signatures>.pub."
+    "<home>/signing.pub, <home>/trusted_keys/*.pub, or next to the database as <signatures>.pub."
 )
 _REMEDIAR_CUARENTENA = (
     "Do not restore altered entries; preserve the index and the key, and investigate "
@@ -159,7 +159,7 @@ def _public_key_candidates(home: Path, signatures: Path) -> list[Path]:
 
 
 def _check_signatures_signed(home: Path, signatures: Path) -> _CheckResult:
-    """Verifies the separate Ed25519 signature against the configured public key."""
+    """Verifies the separate Ed25519 signature against configured public keys."""
     signature_path = Path(str(signatures) + ".sig")
     if not signature_path.is_file():
         return (
@@ -174,12 +174,8 @@ def _check_signatures_signed(home: Path, signatures: Path) -> _CheckResult:
             "Install the signing extra: pip install -e '.[signing]'.",
         )
 
-    candidates = _public_key_candidates(home, signatures)
-    key_path = next(
-        (candidate for candidate in candidates if candidate.is_file()),
-        None,
-    )
-    if key_path is None:
+    candidates = [c for c in _public_key_candidates(home, signatures) if c.is_file()]
+    if not candidates:
         return (
             False,
             "there is a signature but no configured public key",
@@ -194,11 +190,16 @@ def _check_signatures_signed(home: Path, signatures: Path) -> _CheckResult:
             f"signature of {len(signature)} bytes; Ed25519 requires 64",
             _REMEDIAR_FIRMA,
         )
-    if crypto.verify_payload(payload, signature, key_path):
-        return True, f"valid Ed25519 signature with {key_path}", ""
+
+    for key_path in candidates:
+        if crypto.verify_payload(payload, signature, key_path):
+            return True, f"valid Ed25519 signature with {key_path}", ""
+    checked = ", ".join(str(c) for c in candidates[:5])
+    if len(candidates) > 5:
+        checked += ", ..."
     return (
         False,
-        "the Ed25519 signature does not match the database content",
+        f"the Ed25519 signature does not match the database content (checked: {checked})",
         "Do not use this database: redistribute the JSON and its signature from the trusted source.",
     )
 

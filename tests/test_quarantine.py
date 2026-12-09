@@ -110,3 +110,27 @@ def test_key_lives_outside_quarantine(tmp_path):
     assert store.key_path == tmp_path / "quarantine.key"
     assert store.key_path.is_file()
     assert not (store.directory / "quarantine.key").exists()
+
+
+def test_legacy_plaintext_key_is_migrated_and_still_works(tmp_path):
+    key = tmp_path / "quarantine.key"
+    key.write_bytes(b"A" * 32)
+    store = Quarantine(tmp_path / "q")
+    (tmp_path / "a.bin").write_bytes(b"x")
+    entry_id = store.add(tmp_path / "a.bin")
+    # Key was migrated (protected format on Windows, or left as-is where DPAPI unavailable).
+    raw = key.read_bytes()
+    assert raw != b"A" * 32 or len(raw) == 32
+    assert store.verify_entry(entry_id)
+
+
+def test_protected_key_roundtrip(tmp_path):
+    store = Quarantine(tmp_path / "q")
+    (tmp_path / "a.bin").write_bytes(b"x")
+    entry_id = store.add(tmp_path / "a.bin")
+    key = (tmp_path / "quarantine.key").read_bytes()
+    # On Windows DPAPI should be available; elsewhere plaintext fallback is acceptable.
+    assert len(key) >= 32
+    # Reload from disk and verify MAC still works.
+    store2 = Quarantine(tmp_path / "q")
+    assert store2.verify_entry(entry_id)

@@ -75,11 +75,11 @@ response.
 | ReDoS in content rules | `regex` with a per-rule `timeout` and `RULE-TIMEOUT` reporting | `engine/signatures.py` | Without the `hardening` extra, `re` is used with no timeout |
 | Loops and link-based evasion | `follow_symlinks=False` and rejection of reparse points in the native monitor | `config.py`, `realtime.py` | The decision depends on the available Windows APIs |
 | Self-detection of the product | `AllowList.for_self([home, package root])` | `core/allowlist.py`, CLI | A badly edited allowlist can exempt malicious paths |
-| Quarantine index modification | HMAC-SHA256 with a key outside the directory and `verify_all()` | `core/quarantine.py` | The key is stored in plaintext; an attacker with home access can read it and recompute the MAC |
+| Quarantine index modification | HMAC-SHA256 with a key outside the directory and `verify_all()` | `core/quarantine.py` | On Windows the key is DPAPI-protected for the current user (legacy plaintext keys are migrated); on other platforms or if DPAPI is unavailable it falls back to plaintext with restrictive permissions. An attacker with the same user context can still access it. |
 | Restore of an altered file | `verify_entry()` compares the stored size and SHA-256 | `core/quarantine.py` | Does not encrypt content; `delete()`/`prune()` still work even if alteration is detected |
 | Signature rollback | `check_rollback()` and increasing revision on updates | `engine/signatures.py`, `updates.py` | `SignatureDatabase.load()` by itself still does not require a signature; callers must use `trust.load_database()` |
-| Unsigned or corrupt update | Mandatory Ed25519 signature with public key, optional hash, atomic replacement with `.bak`, and installed `.sig`/`.pub` | `updates.py`, `trust.py` | The public key is distributed manually; no rotation, build pinning or Transparency Log |
-| Unsigned database at scan time | Fail-closed `trust.load_database()` in the CLI, GUI, monitor and service | `trust.py`, `cli.py`, `gui.py`, `service.py` | `--allow-unsigned-signatures` deliberately disables the check for local development |
+| Unsigned or corrupt update | Mandatory Ed25519 signature with public key, optional hash, atomic replacement with `.bak`, and installed `.sig`/`.pub` | `updates.py`, `trust.py` | The public key is distributed manually; no HSM, pinning infrastructure, or Transparency Log |
+| Unsigned database at scan time | Fail-closed `trust.load_database()` in the CLI, GUI, monitor and service; multi-key trust (`trusted_keys/*.pub`) supports rotation | `trust.py`, `cli.py`, `gui.py`, `service.py` | `--allow-unsigned-signatures` requires `SENTINEL_ALLOW_UNSIGNED_SIGNATURES=1` and is for local development only |
 | Parse errors in a hostile file | Per-file error capture and size limits | `engine/scanner.py`, `ScanConfig` | An error is recorded as `errors`, it does not kill the scan |
 | Loss of visibility | JSONL events for scans, findings, quarantine and commands | `core/logging.py` | No signature, encryption, rotation or immutable retention |
 | Insecure configuration detected late | `audit.py` validates the database, signature, quarantine, logs, exclusions, backend and limits | `sentinel/audit.py` | It is a point-in-time check, not a runtime control |
@@ -103,12 +103,13 @@ response.
 - **Signature supply chain**: the private key is generated on disk
   (`crypto.generate_keypair`) with no encryption or HSM. The public key is
   delivered manually with `--public-key`, `SENTINEL_PUBLIC_KEY`,
-  `<home>/signing.pub` or `<signatures>.pub`; there is no pinning, certificate
-  chain, rotation or signing of the tool itself. The included database carries
-  `signatures.json.sig` and `signatures.json.pub`, and all runtime entry points
-  verify them before scanning. `SignatureDatabase.load()` is still a low-level
-  helper that does not verify signatures, and
-  `--allow-unsigned-signatures` bypasses the runtime check for development.
+  `<home>/signing.pub`, `<home>/trusted_keys/*.pub` or `<signatures>.pub`; there
+  is no HSM, certificate chain, or signing of the tool itself. The included
+  database carries `signatures.json.sig` and `signatures.json.pub`, and all
+  runtime entry points verify them before scanning. `SignatureDatabase.load()`
+  is still a low-level helper that does not verify signatures, and
+  `--allow-unsigned-signatures` is blocked unless
+  `SENTINEL_ALLOW_UNSIGNED_SIGNATURES=1` is also set (local development only).
 - **False positives**: the `SENTINEL_TEST_MARKER` rules and entropy heuristics
   are synthetic. Self-exclusion covers entire directories, so a badly placed
   exclusion creates a blind spot. There is no *sandbox*, reputation or vendor

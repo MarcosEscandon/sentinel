@@ -106,8 +106,10 @@ Every production entry point (CLI `scan`, GUI, monitor and Windows service) now
 loads the database through `sentinel.trust.load_database()` and **fails closed**
 if the signature is missing or invalid. The trusted key is resolved in this
 order: explicit `--public-key`, `SENTINEL_PUBLIC_KEY`, `<home>/signing.pub`,
-`<signatures>.pub`. `--allow-unsigned-signatures` is an unsafe development-only
-escape hatch; it must never be used in production.
+`<signatures>.pub`, then `<home>/trusted_keys/*.pub` (supports key rotation).
+`--allow-unsigned-signatures` is an unsafe local-development escape hatch and is
+blocked unless `SENTINEL_ALLOW_UNSIGNED_SIGNATURES=1` is also set; it must never
+be used in production.
 
 ### Containers, feeds and auditing
 

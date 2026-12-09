@@ -1,0 +1,61 @@
+﻿name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install -e . --no-deps
+          python -m pip install pyinstaller cyclonedx-bom
+      - name: Build executable
+        shell: pwsh
+        run: .\packaging\build.ps1 -OneFile
+      - name: Build release manifest
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}"
+          $files = Get-ChildItem dist/* -File | Where-Object { $_.Name -notin @('release-manifest.json','release-manifest.json.sig','release-manifest.pub','sbom.json') } | ForEach-Object { $_.FullName }
+          python scripts/build_release_manifest.py $files --output dist/release-manifest.json --name sentinel --version $ver
+      - name: Sign release manifest (Ed25519, CI-generated public key; private key not published)
+        shell: pwsh
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'release-manifest.key'
+          python -c "from sentinel import crypto,os; k=os.environ['KEY']; crypto.generate_keypair(k,'dist/release-manifest.pub'); d=open('dist/release-manifest.json','rb').read(); open('dist/release-manifest.json.sig','wb').write(crypto.sign_payload(d,k)); print('signed')"
+        env:
+          KEY: ${{ runner.temp }}\release-manifest.key
+      - name: Verify manifest
+        shell: pwsh
+        run: |
+          python scripts/verify_release_manifest.py dist/release-manifest.json --root .
+          python -c "from sentinel import crypto; d=open('dist/release-manifest.json','rb').read(); s=open('dist/release-manifest.json.sig','rb').read(); assert crypto.verify_payload(d,s,'dist/release-manifest.pub'); print('signature ok')"
+      - name: Generate SBOM
+        run: python -m cyclonedx_py requirements requirements.lock -o dist/sbom.json --of JSON
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-release
+          path: |
+            dist/**
+      - name: Create GitHub Release (draft)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            dist/**
